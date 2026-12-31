@@ -16,7 +16,7 @@ enrolment, no export.
 - Docker build/publish: `.github/workflows/docker.yml` (Docker Hub, version = UTC build time `yyyy.mm.dd.hhmm`, linux/amd64 only;
   ARM hosts run it through QEMU — compose pins `platform: linux/amd64`)
 - Run locally (needs a device and Wine): only inside the Docker image —
-  `docker compose up --build -d`
+  `docker build --platform linux/amd64 -t valentas/zkt-access-gateway . && docker compose up -d`
 
 ## Architecture rules (keep when extending)
 

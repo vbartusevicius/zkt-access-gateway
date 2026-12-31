@@ -1,8 +1,7 @@
-# Settings live in .env, not here. Start with: cp .env.example .env
+# Settings live in .env, not here. Start from .env.example
 services:
   zkt-gateway:
     image: valentas/zkt-access-gateway
-    build: .
     platform: linux/amd64
     container_name: zkt-gateway
     restart: unless-stopped

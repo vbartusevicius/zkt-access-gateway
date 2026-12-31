@@ -25,31 +25,36 @@ Manage ZKTeco C3 door controllers from a web page and Home Assistant, without Wi
 - **Controllers:** C3-100, C3-200 and C3-400 with a network connection. Tested on a real C3-100. C4 models are untested.
 - **It does:** people and cards, a schedule for each person at each door, door settings, holidays, first-card and multi-card rules, activity log, unlocking, controller settings.
 - **It does not:** enrol fingerprints or export data.
-- **Several controllers:** run one gateway for each. Clone into a second folder with another name, and in its `docker-compose.yml` change `container_name` and the first port, for example `"8001:8000"`.
+- **Several controllers:** run one gateway for each. Repeat the [Quick start](#quick-start) in a second folder with another name, and before you start it, in its `docker-compose.yml` change `container_name` and the first port, for example `"8001:8000"`.
 - **Speed:** new activity appears within about a minute. [`ZK_SYNC_INTERVAL`](#settings) makes it faster.
 
 ## Quick start
 
-**Docker image:** [`valentas/zkt-access-gateway`](https://hub.docker.com/r/valentas/zkt-access-gateway) on Docker Hub, about 1.2 GB. The steps below download it for you, there is nothing to build.
+You need a machine with [Docker Compose](https://docs.docker.com/compose/install/) and the IP address of your controller. The ready image is [`valentas/zkt-access-gateway`](https://hub.docker.com/r/valentas/zkt-access-gateway), about 1.2 GB.
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and the IP address of your controller.
-
-> [!NOTE]
-> **Raspberry Pi and other ARM machines** run the image through emulation. Turn it on first with `docker run --privileged --rm tonistiigi/binfmt --install amd64`. Use the ready image as below, building it on a Pi is slow.
-
-1. Get the files:
+1. Make a folder and download the two files you need:
    ```bash
-   git clone https://github.com/vbartusevicius/zkt-access-gateway.git
-   cd zkt-access-gateway
-   cp .env.example .env
+   mkdir zkt-gateway && cd zkt-gateway &&
+   curl -fO https://raw.githubusercontent.com/vbartusevicius/zkt-access-gateway/main/docker-compose.yml &&
+   curl -fo .env https://raw.githubusercontent.com/vbartusevicius/zkt-access-gateway/main/.env.example
    ```
-2. Open `.env` in an editor. Set the controller address in `ZKT_CONNSTR`, your time zone in `TZ`, and a password in `WEB_PASSWORD`.
-3. Download the image and start it:
+2. Open `.env` in an editor and set these three:
+
+   | Setting | Set it to |
+   |---|---|
+   | `ZKT_CONNSTR` | Replace the example `ipaddress` with the address of your controller |
+   | `TZ` | Your time zone, e.g. `Europe/Vilnius` |
+   | `WEB_PASSWORD` | A password for the web page |
+
+3. **Only on ARM, such as a Raspberry Pi:** turn on emulation, the image is made for Intel and AMD.
    ```bash
-   docker compose pull
+   docker run --privileged --rm tonistiigi/binfmt --install amd64
+   ```
+4. Start it. The first start downloads the image:
+   ```bash
    docker compose up -d
    ```
-4. Open `http://<address of this machine>:8000` and sign in.
+5. Open `http://<address of this machine>:8000` and sign in as `admin` with your password.
 
 It works when the page shows **Controller online** at the bottom left, usually within a minute. If it does not, see [Troubleshooting](#troubleshooting).
 
@@ -193,7 +198,6 @@ Change `ipaddress`. `passwd` is the connection password set on the controller, e
 ## Update and back up
 
 ```bash
-git pull
 docker compose pull
 docker compose up -d
 ```
@@ -206,10 +210,10 @@ cp -r data ~/zkt-gateway-backup
 docker compose start
 ```
 
-To move to another machine, copy `data/` and `.env`.
+To move to another machine, copy the whole folder: `data/`, `.env` and `docker-compose.yml`.
 
 - **Stay on one version:** in `docker-compose.yml`, set `image: valentas/zkt-access-gateway:<version>`. Versions are build times in UTC, `yyyy.mm.dd.hhmm`, listed on [Docker Hub](https://hub.docker.com/r/valentas/zkt-access-gateway/tags).
-- **Coming from an older version?** Settings used to be in `docker-compose.yml`. Before `git pull`, copy yours to a new `.env` file. Add `TZ`, which is now required, and `WEB_USER` and `WEB_PASSWORD`, which are new: without them the page stays open to everyone. Then undo your edits with `git checkout docker-compose.yml`.
+- **Coming from an older version?** Settings used to be in `docker-compose.yml`. Copy yours to a new `.env` file next to it. Add `TZ`, which is now required, and `WEB_USER` and `WEB_PASSWORD`, which are new: without them the page stays open to everyone. Then replace the old file: `curl -fO https://raw.githubusercontent.com/vbartusevicius/zkt-access-gateway/main/docker-compose.yml`.
 
 ## Troubleshooting
 
@@ -217,7 +221,7 @@ Start with the log: `docker compose logs --tail 100`
 
 | You see | Why | What to do |
 |---|---|---|
-| `Set ZKT_CONNSTR in the .env file` or `Set TZ in the .env file` | `.env` is missing, is not next to `docker-compose.yml`, or lacks this line | No `.env` yet: `cp .env.example .env`, then fill it in. Otherwise add the line, do not copy over your file |
+| `Set ZKT_CONNSTR in the .env file` or `Set TZ in the .env file` | `.env` is missing, is not next to `docker-compose.yml`, or lacks this line | No `.env` yet: download it as in [Quick start](#quick-start), then fill it in. Otherwise add the line, do not copy over your file |
 | `Set both WEB_USER and WEB_PASSWORD, or neither` in the log, and the page does not open | Only one of them is set | Set both |
 | `wine: socket : Function not implemented` | Docker 29.4.2 blocks a system call that Wine needs | Update Docker to 29.4.3 or newer |
 | `exec format error` | The machine is ARM and emulation is off | Run the command from [Quick start](#quick-start) again, a reboot can turn it off |
@@ -267,10 +271,11 @@ Read [AGENTS.md](AGENTS.md) first. It has the rules that keep the Wine part work
 
 **Add a controller command:** write a `ReadCommand` or `WriteCommand` class in `backend/wine_script/zk_commands/`. Its REST route and MQTT topic are generated from it. Do not add them by hand.
 
-**Run your changes:**
+**Run your changes** from a clone of this repository. The first time, also `cp .env.example .env` and fill it in:
 
 ```bash
-docker compose up --build -d
+docker build --platform linux/amd64 -t valentas/zkt-access-gateway .
+docker compose up -d
 ```
 
 **Work on the web page** with instant reload. A gateway must be running on port 8000 of the same machine:
