@@ -1,7 +1,8 @@
 # zkt-access-gateway — project notes
 
-Dockerized gateway bridging ZKTeco C3/C4 controllers (Windows PULL SDK via Wine) to
-MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement.
+Dockerized gateway bridging one ZKTeco C3 controller (Windows PULL SDK via Wine) to
+MQTT/Home Assistant and a web UI. Replaces ZKAccess 3.5 for daily work; no fingerprint
+enrolment, no export.
 
 ## Commands
 
@@ -74,8 +75,8 @@ MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement
    ~5-20ms vs ~5s for a controller round-trip.
    In the UI, only the "Read again" button asks for a refresh; it shows the
    data's age next to it.
-   Never add a periodic job that re-reads config — the only recurring device
-   traffic is the event poll.
+   Recurring device traffic is the event poll (`ZK_SYNC_INTERVAL`) and the full sync
+   (`ZK_FULL_SYNC_INTERVAL`). Never add a third job.
 7. **Events**: poll uses RTLog (`rt_events` command, `GetRTLog` consumes the
    device read pointer) — full history backfill from the Transaction table in
    `full_sync`, unfiltered: the unique index drops known events. Both sources build
@@ -104,8 +105,12 @@ MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement
     `html` tag from `html.js`, it escapes values. Colours are `light-dark()` variables in
     `style.css`; check both themes. In the UI say "schedule", never "time zone".
 
-## Env vars
+## Documentation
 
-`ZKT_CONNSTR`, `MQTT_BROKER/PORT/USER/PASSWORD`, `DB_PATH`, `ZK_SYNC_INTERVAL`,
-`ZK_FULL_SYNC_INTERVAL`, `ZK_RT_POLL_TIMEOUT`, `ZK_EVENT_SOURCE` (rt|table),
-`ZK_BRIDGE_TIMEOUT`, `WEB_USER`, `WEB_PASSWORD`, `TZ`.
+`README.md` is the only page for people. The table in its "Settings" section lists every
+environment variable; a new one also goes into `docker-compose.yml`. Not listed there:
+`DB_PATH` (default `data/gateway.db`), for tests and running outside Docker.
+After changing behaviour, settings, commands or the UI, update the README and run the
+`docs-reviewer` agent (`.claude/agents/docs-reviewer.md`). Screenshots in `docs/` use
+made-up people, never data from a real controller. The UI and the README refer to each other by
+name: keep the heading "Network search".

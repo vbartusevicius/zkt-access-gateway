@@ -1,3 +1,4 @@
+# Settings live in .env, not here. Start with: cp .env.example .env
 services:
   zkt-gateway:
     image: valentas/zkt-access-gateway
@@ -8,20 +9,20 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - ZKT_CONNSTR=protocol=TCP,ipaddress=192.168.1.7,port=4370,timeout=4000,passwd=
-      - MQTT_BROKER=
-      - MQTT_PORT=1883
-      - MQTT_USER=
-      - MQTT_PASSWORD=
-      # Your time zone, e.g. Europe/Vilnius. "Set clock" copies this clock to the controller.
+      - ZKT_CONNSTR=${ZKT_CONNSTR:?Set ZKT_CONNSTR in the .env file, see .env.example}
       - TZ=${TZ:?Set TZ in the .env file, e.g. TZ=Europe/Vilnius}
-      # Set both to require a login. Leave both empty to run without one.
+      # Without these two, anyone who can reach port 8000 can open your doors
       - WEB_USER=${WEB_USER:-}
       - WEB_PASSWORD=${WEB_PASSWORD:-}
-      # - ZK_BRIDGE_TIMEOUT=60
-      # - ZK_SYNC_INTERVAL=60
-      # - ZK_EVENT_SOURCE=rt
-      # - ZK_RT_POLL_TIMEOUT=3
-      # - ZK_FULL_SYNC_INTERVAL=600
+      - MQTT_BROKER=${MQTT_BROKER:-}
+      - MQTT_PORT=${MQTT_PORT:-1883}
+      - MQTT_USER=${MQTT_USER:-}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:-}
+      - ZK_SYNC_INTERVAL=${ZK_SYNC_INTERVAL:-60}
+      - ZK_FULL_SYNC_INTERVAL=${ZK_FULL_SYNC_INTERVAL:-600}
+      - ZK_BRIDGE_TIMEOUT=${ZK_BRIDGE_TIMEOUT:-60}
+      - ZK_RT_POLL_TIMEOUT=${ZK_RT_POLL_TIMEOUT:-3}
+      - ZK_EVENT_SOURCE=${ZK_EVENT_SOURCE:-rt}
     volumes:
+      # Names, cards, keypad passwords and the activity log. Back it up, keep it private.
       - ./data:/app/data
