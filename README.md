@@ -30,7 +30,9 @@ Manage ZKTeco C3 door controllers from a web page and Home Assistant, without Wi
 
 ## Quick start
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and the IP address of your controller. The download is about 1.2 GB.
+**Docker image:** [`valentas/zkt-access-gateway`](https://hub.docker.com/r/valentas/zkt-access-gateway) on Docker Hub, about 1.2 GB. The steps below download it for you, there is nothing to build.
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and the IP address of your controller.
 
 > [!NOTE]
 > **Raspberry Pi and other ARM machines** run the image through emulation. Turn it on first with `docker run --privileged --rm tonistiigi/binfmt --install amd64`. Use the ready image as below, building it on a Pi is slow.
@@ -42,7 +44,7 @@ You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose,
    cp .env.example .env
    ```
 2. Open `.env` in an editor. Set the controller address in `ZKT_CONNSTR`, your time zone in `TZ`, and a password in `WEB_PASSWORD`.
-3. Start it:
+3. Download the image and start it:
    ```bash
    docker compose pull
    docker compose up -d
