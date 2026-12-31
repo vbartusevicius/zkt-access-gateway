@@ -12,10 +12,6 @@ class TestStaticEndpoints:
         assert len(body["door_params"]) >= 11
         assert "27" in body["event_types"]
 
-    def test_settings_masks_password(self, client):
-        body = client.get("/api/settings").json()
-        assert "zkt_connstr" in body
-
 
 class TestEventsEndpoint:
     def test_description_attached(self, client):
@@ -39,6 +35,7 @@ class TestEventsEndpoint:
         ])
         assert len(client.get("/api/events", params={"door_id": 2}).json()["events"]) == 1
         assert len(client.get("/api/events", params={"event_type": 27}).json()["events"]) == 1
+        assert len(client.get("/api/events", params={"event_type": [0, 27]}).json()["events"]) == 2
         assert len(client.get("/api/events", params={"q": "999"}).json()["events"]) == 1
 
 
@@ -58,6 +55,19 @@ class TestUserFlow:
         from backend import database
         database.save_users([{"pin": "5", "card": "16268812", "group": "1"}])
         assert client.get("/api/users").json()["users"][0]["name"] == "Jane Doe"
+
+    def test_saved_user_is_listed_before_the_next_sync(self, client):
+        client.post("/api/users", json={"name": "Jane", "pin": "5", "card": "111", "group": "1",
+                                        "access": [{"timezone_id": 2, "doors": 1}]})
+        user = client.get("/api/users").json()["users"][0]
+        assert (user["pin"], user["card"], user["name"]) == ("5", "111", "Jane")
+        client.request("DELETE", "/api/users/5")
+        assert client.get("/api/users").json()["users"] == []
+
+    def test_refused_user_is_not_listed(self, client, fake_bridge):
+        fake_bridge.respond("create_user", {"success": False, "error": "bad pin"})
+        client.post("/api/users", json={"pin": "0", "card": "1"})
+        assert client.get("/api/users").json()["users"] == []
 
     def test_delete_user(self, client, fake_bridge):
         r = client.request("DELETE", "/api/users/5")
@@ -131,3 +141,20 @@ class TestFailureMapping:
         fake_bridge.respond("create_user", {"success": False, "error": "bad pin"})
         r = client.post("/api/users", json={"pin": "0", "card": "x", "group": "1"})
         assert r.json()["detail"] == "bad pin"
+
+
+def test_daily_events(client):
+    from backend.database import save_events
+    save_events([{"timestamp": "2026-09-03T10:00:00", "door_id": 1, "card_id": "1", "pin": "1", "event_type": 0}])
+    assert client.get("/api/events/daily", params={"first_day": "2026-09-01"}).json() == {
+        "counts": [{"day": "2026-09-03", "event_type": 0, "count": 1}]}
+    assert client.get("/api/events/daily", params={"first_day": "yesterday"}).status_code == 422
+
+
+class TestNames:
+    def test_roundtrip(self, client):
+        assert client.post("/api/names", json={"kind": "door", "id": 1, "name": "Front"}).json()["success"] is True
+        assert client.get("/api/names").json() == {"door": {"1": "Front"}, "schedule": {}}
+
+    def test_unknown_kind_is_refused(self, client):
+        assert client.post("/api/names", json={"kind": "window", "id": 1, "name": "x"}).status_code == 422

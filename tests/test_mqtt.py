@@ -51,12 +51,9 @@ class TestPublishEvent:
         assert body["user_name"] == "Jane Doe"
         assert body["description"] == "Normal Punch Open"
 
-    def test_contact_state_updates(self, mgr):
-        mgr.publish_event("t", 2, "", 200, "")
-        mgr.publish_event("t", 2, "", 201, "")
-        topics = [p[0] for p in mgr.client.published if p[0].endswith("/contact")]
-        assert topics == ["zkt/zkt_test/door_2/contact"] * 2
-        assert mgr.client.published[-1][2] is True  # retained
+    def test_contact_is_retained(self, mgr):
+        mgr.publish_contact(2, "open")
+        assert mgr.client.published == [("zkt/zkt_test/door_2/contact", "open", True)]
 
     def test_disconnected_publish_is_noop(self):
         m = MQTTManager()
@@ -100,3 +97,36 @@ class TestReconnectResilience:
         # availability announced online
         assert mgr.client.published[-1][0] == "zkt/zkt_test/availability"
         assert mgr.client.published[-1][1] == "online"
+
+
+class Message:
+    topic = "zkt/zkt_test/relay_1/set"
+    payload = b"\xff"  # not valid text; must not matter
+
+    def __init__(self, retain=False):
+        self.retain = retain
+
+
+class TestCommands:
+    def test_command_is_passed_on_whatever_the_payload(self, mgr):
+        received = []
+        mgr.on_command_callback = received.append
+        mgr._on_message(None, None, Message())
+        assert received == [Message.topic]
+
+    def test_retained_command_is_ignored(self, mgr):
+        received = []
+        mgr.on_command_callback = received.append
+        mgr._on_message(None, None, Message(retain=True))
+        assert received == []
+
+
+class TestSingleClient:
+    def test_sync_during_outage_keeps_the_client(self, monkeypatch):
+        from backend import main
+        client = object()
+        monkeypatch.setenv("MQTT_BROKER", "broker")
+        monkeypatch.setattr(main.mqtt, "client", client)
+        monkeypatch.setattr(main.mqtt, "connected", False)
+        main._ensure_mqtt("SN")
+        assert main.mqtt.client is client

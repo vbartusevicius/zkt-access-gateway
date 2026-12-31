@@ -12,7 +12,6 @@ ZK_LOCK = threading.Lock()
 
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wine_script", "zk_client.py")
 WINE_CMD = ["wine", "python", SCRIPT_PATH]
-DEBUG = os.environ.get("ZK_DEBUG", "").lower() in ("1", "true", "yes")
 
 def run_zk_command(connstr: str, action: str, **kwargs) -> dict:
     from backend.wine_script.zk_commands import REGISTRY
@@ -63,9 +62,6 @@ def run_zk_command(connstr: str, action: str, **kwargs) -> dict:
                     data = json.loads(result.stdout)
                 except json.JSONDecodeError:
                     return {"success": False, "error": f"Invalid JSON returned: {result.stdout.strip()[:100]}"}
-
-            if DEBUG:
-                logger.debug("[BRIDGE] action=%s response=%s", action, json.dumps(data, indent=2))
 
             return data
 

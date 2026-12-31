@@ -1,6 +1,7 @@
 """Read-command behaviour: batched parameter reads (few SDK round-trips) and
 query-buffer escalation for wide tables."""
 import pytest
+from pyzkaccess.tables import Timezone
 
 from zk_commands.read import (DeviceParams, DoorParams, ReadTable,
                               _prop_meta, _batch_read_params, SDK_PARAMS_PER_CALL)
@@ -131,19 +132,13 @@ class BufferZK:
     def __init__(self, min_buffer, rows=None):
         self.min_buffer = min_buffer
         self.query_buffer_size = None
-        self.rows = rows if rows is not None else [_Row({"timezone_id": "1"})]
+        self.rows = rows if rows is not None else [
+            Timezone().with_raw_data({"TimezoneId": "1"}, dirty=False)]
         self.attempts = []
 
     def table(self, name):
         self.attempts.append(self.query_buffer_size)
         return StubQuerySet(self.rows, self.min_buffer, self.query_buffer_size)
-
-
-class _Row:
-    def __init__(self, d): self._d = d
-
-    @property
-    def dict(self): return self._d
 
 
 class TestReadTableBuffer:

@@ -12,24 +12,25 @@ int adds:     min/max where the SDK validates ranges
 
 # --- VerifyMode / SensorType enum values (mirrors pyzkaccess.enums) ---
 VERIFY_MODE_CHOICES = [
-    [1, "Only Finger"],
-    [3, "Only Password"],
-    [4, "Only Card"],
-    [6, "Card or Finger"],
-    [10, "Card and Finger"],
-    [11, "Card and Password"],
-    [200, "Other/Custom"],
+    [4, "Card only"],
+    [3, "Password only"],
+    [11, "Card and password"],
+    [1, "Finger only"],
+    [6, "Card or finger"],
+    [10, "Card and finger"],
+    [200, "Other"],
 ]
 
 SENSOR_TYPE_CHOICES = [
-    [1, "Normal Open"],
-    [2, "Normal Closed"],
+    [0, "No sensor"],
+    [1, "Normally open"],
+    [2, "Normally closed"],
 ]
 
 HOLIDAY_LOOP_CHOICES = [
     [0, "Unknown"],
-    [1, "Annual"],
-    [2, "One-time"],
+    [1, "Every year"],
+    [2, "Once"],
 ]
 
 LINKAGE_RELAY_CHOICES = [
@@ -38,53 +39,71 @@ LINKAGE_RELAY_CHOICES = [
 ]
 
 # --- Door parameters (pyzkaccess.param.DoorParameters) ---
+# section: where the web UI shows the setting
+# schedule: the value is a Timezone row ID, 0 is shown as this text
 DOOR_PARAM_SPECS = [
-    {"name": "verify_mode",           "label": "Verify Mode",          "type": "select", "choices": VERIFY_MODE_CHOICES},
-    {"name": "sensor_type",           "label": "Door Sensor",          "type": "select", "choices": SENSOR_TYPE_CHOICES},
-    {"name": "lock_driver_time",      "label": "Lock Drive Time (s)",  "type": "int", "min": 0, "max": 255,
-     "help": "0=normally closed, 1-254=seconds, 255=normally open"},
-    {"name": "magnet_alarm_duration", "label": "Magnet Timeout (s)",   "type": "int", "min": 0, "max": 255},
-    {"name": "punch_interval",        "label": "Punch Interval (s)",   "type": "int", "min": 0, "max": 255,
-     "help": "0 = no interval"},
-    {"name": "active_time_tz",        "label": "Active Time Zone",     "type": "int", "min": 0, "max": 50,
-     "help": "0 = always active, else Time Zone ID"},
-    {"name": "open_time_tz",          "label": "Keep-Open Time Zone",  "type": "int", "min": 0, "max": 50,
-     "help": "0 = not set"},
-    {"name": "lock_on_close",         "label": "Lock When Closed",     "type": "bool"},
-    {"name": "multi_card_open",       "label": "Multi-Card Open",      "type": "bool"},
-    {"name": "first_card_open",       "label": "First-Card Open",      "type": "bool"},
-    {"name": "cancel_open_day",       "label": "Cancel Open Day",      "type": "int", "min": 0},
-    {"name": "duress_password",       "label": "Duress Password",      "type": "password"},
-    {"name": "emergency_password",    "label": "Emergency Password",   "type": "password"},
+    {"name": "verify_mode", "section": "everyday", "label": "How people get in",
+     "type": "select", "choices": VERIFY_MODE_CHOICES},
+    {"name": "lock_driver_time", "section": "everyday", "label": "Stay unlocked for",
+     "type": "int", "min": 0, "max": 255, "unit": "seconds",
+     "help": "After a valid card or password. 0 never unlocks, 255 stays unlocked"},
+    {"name": "magnet_alarm_duration", "section": "everyday", "label": "Alarm when left open for",
+     "type": "int", "min": 0, "max": 255, "unit": "seconds", "help": "Needs a door sensor"},
+    {"name": "lock_on_close", "section": "everyday", "label": "Lock as soon as the door closes", "type": "bool"},
+    {"name": "active_time_tz", "section": "hours", "label": "Door accepts cards",
+     "type": "int", "min": 0, "max": 50, "schedule": "Never",
+     "help": "Outside this schedule nobody gets in"},
+    {"name": "open_time_tz", "section": "hours", "label": "Keep unlocked for everyone",
+     "type": "int", "min": 0, "max": 50, "schedule": "Never",
+     "help": "During this schedule no card is needed"},
+    {"name": "sensor_type", "section": "special", "label": "Door sensor",
+     "type": "select", "choices": SENSOR_TYPE_CHOICES},
+    {"name": "punch_interval", "section": "special", "label": "Ignore repeated swipes for",
+     "type": "int", "min": 0, "max": 255, "unit": "seconds", "help": "0 accepts every swipe"},
+    {"name": "first_card_open", "section": "special", "label": "First person in unlocks the door", "type": "bool",
+     "help": "Set who counts under Controller, First-card rules"},
+    {"name": "multi_card_open", "section": "special", "label": "Several people must swipe together", "type": "bool",
+     "help": "Set the groups under Controller, Multi-card groups"},
+    {"name": "duress_password", "section": "special", "label": "Duress password", "type": "password",
+     "help": "Opens the door and raises a silent alarm"},
+    {"name": "emergency_password", "section": "special", "label": "Emergency password", "type": "password",
+     "help": "Always opens the door"},
+    {"name": "cancel_open_day", "section": "special", "label": "Keep-unlocked cancelled on", "type": "int",
+     "editable": False},
 ]
 
 # --- Device parameters (pyzkaccess.param.DeviceParameters) ---
 # editable=False values are displayed read-only in the UI
 DEVICE_PARAM_SPECS = [
-    {"name": "serial_number",           "label": "Serial Number",         "type": "str",      "editable": False},
-    {"name": "fingerprint_version",     "label": "Fingerprint Version",   "type": "int",      "editable": False},
-    {"name": "lock_count",              "label": "Locks",                 "type": "int",      "editable": False},
-    {"name": "reader_count",            "label": "Readers",               "type": "int",      "editable": False},
-    {"name": "aux_in_count",            "label": "Aux Inputs",            "type": "int",      "editable": False},
-    {"name": "aux_out_count",           "label": "Aux Outputs",           "type": "int",      "editable": False},
-    {"name": "datetime",                "label": "Device Date/Time",      "type": "str",      "editable": False},
-    {"name": "ip_address",              "label": "IP Address",            "type": "str"},
-    {"name": "netmask",                 "label": "Netmask",               "type": "str"},
-    {"name": "gateway_ip_address",      "label": "Gateway IP",            "type": "str"},
-    {"name": "rs232_baud_rate",         "label": "RS232 Baud Rate",       "type": "int", "min": 1},
-    {"name": "watchdog_enabled",        "label": "Watchdog",              "type": "bool"},
-    {"name": "backup_hour",             "label": "Backup Hour",           "type": "int", "min": 1, "max": 24},
-    {"name": "reader_direction",        "label": "Reader Directions",     "type": "str"},
-    {"name": "display_daylight_saving", "label": "Adjust Clock for DST",  "type": "bool"},
-    {"name": "enable_daylight_saving",  "label": "Daylight Saving",       "type": "bool"},
-    {"name": "daylight_saving_mode",    "label": "DST Mode",              "type": "select",
+    {"name": "serial_number", "section": "status", "label": "Serial number", "type": "str", "editable": False},
+    {"name": "fingerprint_version", "section": "status", "label": "Fingerprint version", "type": "int",
+     "editable": False},
+    {"name": "lock_count", "section": "status", "label": "Doors", "type": "int", "editable": False},
+    {"name": "reader_count", "section": "status", "label": "Readers", "type": "int", "editable": False},
+    {"name": "aux_in_count", "section": "status", "label": "Extra inputs", "type": "int", "editable": False},
+    {"name": "aux_out_count", "section": "status", "label": "Extra outputs", "type": "int", "editable": False},
+    {"name": "datetime", "section": "status", "label": "Controller clock", "type": "str", "editable": False},
+    {"name": "ip_address", "section": "network", "label": "IP address", "type": "str"},
+    {"name": "netmask", "section": "network", "label": "Subnet mask", "type": "str"},
+    {"name": "gateway_ip_address", "section": "network", "label": "Network gateway", "type": "str"},
+    {"name": "communication_password", "section": "network", "label": "Connection password", "type": "password",
+     "alphanumeric": True, "max_length": 15,
+     "help": "After a change, put the same password in ZKT_CONNSTR"},
+    {"name": "anti_passback_rule", "section": "rules", "label": "Must leave before entering again (anti-passback)",
+     "type": "int", "min": 0},
+    {"name": "interlock", "section": "rules", "label": "Only one door open at a time (interlock)",
+     "type": "int", "min": 0},
+    {"name": "display_daylight_saving", "section": "clock", "label": "Show daylight saving time", "type": "bool"},
+    {"name": "enable_daylight_saving", "section": "clock", "label": "Use daylight saving time", "type": "bool"},
+    {"name": "daylight_saving_mode", "section": "clock", "label": "Daylight saving mode", "type": "select",
      "choices": [[0, "Mode 1"], [1, "Mode 2"]]},
-    {"name": "anti_passback_rule",      "label": "Anti-Passback Rule",    "type": "int", "min": 0,
-     "help": "Model-specific bitmask, 0 = disabled"},
-    {"name": "interlock",               "label": "Interlock",             "type": "int", "min": 0,
-     "help": "Model-specific bitmask, 0 = disabled"},
-    {"name": "communication_password",  "label": "Comm Password",         "type": "password",
-     "help": "Changing this requires updating ZKT_CONNSTR passwd"},
+    {"name": "watchdog_enabled", "section": "advanced", "label": "Restart by itself after a fault (watchdog)",
+     "type": "bool"},
+    {"name": "backup_hour", "section": "advanced", "label": "Daily backup at", "type": "int", "min": 1, "max": 24,
+     "unit": "o'clock"},
+    {"name": "rs232_baud_rate", "section": "advanced", "label": "RS232 baud rate", "type": "int", "min": 1},
+    {"name": "reader_direction", "section": "advanced", "label": "Reader directions", "type": "str",
+     "help": "0 = one-way, 1 = two-way"},
 ]
 
 _DEVICE_PARAM_SPECS_BY_NAME = {s["name"]: s for s in DEVICE_PARAM_SPECS}
@@ -111,20 +130,20 @@ def _tz_fields():
 
 TABLE_SCHEMAS = {
     "Timezone": {
-        "label": "Time Zones",
+        "label": "Schedules",
         "fields": [{"name": "timezone_id", "label": "ID", "type": "str", "key": True}] + _tz_fields(),
     },
     "Holiday": {
         "label": "Holidays",
         "fields": [
-            {"name": "holiday", "label": "Date/Segment", "type": "str", "key": True},
+            {"name": "holiday", "label": "Date (YYYYMMDD)", "type": "str", "key": True},
             {"name": "holiday_type", "label": "Type", "type": "select",
              "choices": [[1, "Holiday 1"], [2, "Holiday 2"], [3, "Holiday 3"]]},
             {"name": "loop", "label": "Repeat", "type": "select", "choices": HOLIDAY_LOOP_CHOICES},
         ],
     },
     "UserAuthorize": {
-        "label": "User Door Access",
+        "label": "Door access",
         "fields": [
             {"name": "pin", "label": "User PIN", "type": "str", "key": True},
             {"name": "doors", "label": "Doors", "type": "door_mask",
@@ -134,17 +153,17 @@ TABLE_SCHEMAS = {
         ],
     },
     "FirstCard": {
-        "label": "First-Card Rules",
+        "label": "First-card rules",
         "fields": [
             {"name": "door", "label": "Door", "type": "int", "key": True},
-            {"name": "pin", "label": "User PIN", "type": "str", "key": True},
-            {"name": "timezone_id", "label": "Time Zone ID", "type": "int"},
+            {"name": "pin", "label": "Person", "type": "str", "key": True},
+            {"name": "timezone_id", "label": "Schedule", "type": "int"},
         ],
     },
     "MultiCard": {
-        "label": "Multi-Card Groups",
+        "label": "Multi-card groups",
         "fields": [
-            {"name": "index", "label": "Index", "type": "str", "key": True},
+            {"name": "index", "label": "Group number", "type": "str", "key": True},
             {"name": "door", "label": "Door", "type": "int"},
             {"name": "group1", "label": "Group 1", "type": "str"},
             {"name": "group2", "label": "Group 2", "type": "str"},
@@ -154,15 +173,15 @@ TABLE_SCHEMAS = {
         ],
     },
     "InOutFun": {
-        "label": "Linkage I/O",
+        "label": "Automatic actions",
         "fields": [
-            {"name": "index", "label": "Index", "type": "str", "key": True},
-            {"name": "event_type", "label": "Trigger Event", "type": "int",
-             "help": "Event type code, e.g. 23 Access Denied, 8 Remote Opening"},
-            {"name": "input_index", "label": "Input Address", "type": "int"},
-            {"name": "is_output", "label": "Output Group", "type": "select", "choices": LINKAGE_RELAY_CHOICES},
-            {"name": "output_index", "label": "Output Address", "type": "int"},
-            {"name": "time", "label": "Active Time", "type": "str"},
+            {"name": "index", "label": "Rule number", "type": "str", "key": True},
+            {"name": "event_type", "label": "When this happens", "type": "int"},
+            {"name": "input_index", "label": "Input number", "type": "int",
+             "help": "The door or extra input that triggers it, 0 means any"},
+            {"name": "is_output", "label": "Output kind", "type": "select", "choices": LINKAGE_RELAY_CHOICES},
+            {"name": "output_index", "label": "Output number", "type": "int"},
+            {"name": "time", "label": "Output time", "type": "str"},
             {"name": "reserved", "label": "Reserved", "type": "str"},
         ],
     },

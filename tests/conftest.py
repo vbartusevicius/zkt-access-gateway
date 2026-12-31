@@ -13,7 +13,9 @@ import pytest
 # Back off schedulers/short-circuit before any backend module is imported
 os.environ.setdefault("ZK_SYNC_INTERVAL", "99999")
 os.environ.setdefault("ZK_FULL_SYNC_INTERVAL", "99999")
-os.environ.pop("ZKT_CONNSTR", None)
+for name in ("ZKT_CONNSTR", "WEB_USER", "WEB_PASSWORD"):
+    os.environ.pop(name, None)
+os.environ["TZ"] = "Europe/Vilnius"
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for path in (REPO_ROOT, os.path.join(REPO_ROOT, "backend", "wine_script")):

@@ -1,6 +1,7 @@
 services:
   zkt-gateway:
     image: valentas/zkt-access-gateway
+    build: .
     platform: linux/amd64
     container_name: zkt-gateway
     restart: unless-stopped
@@ -12,8 +13,11 @@ services:
       - MQTT_PORT=1883
       - MQTT_USER=
       - MQTT_PASSWORD=
-      # - TZ=Europe/Vilnius
-      # - ZK_DEBUG=false
+      # Your time zone, e.g. Europe/Vilnius. "Set clock" copies this clock to the controller.
+      - TZ=${TZ:?Set TZ in the .env file, e.g. TZ=Europe/Vilnius}
+      # Set both to require a login. Leave both empty to run without one.
+      - WEB_USER=${WEB_USER:-}
+      - WEB_PASSWORD=${WEB_PASSWORD:-}
       # - ZK_BRIDGE_TIMEOUT=60
       # - ZK_SYNC_INTERVAL=60
       # - ZK_EVENT_SOURCE=rt

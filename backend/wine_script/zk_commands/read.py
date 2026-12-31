@@ -1,13 +1,15 @@
 """Read-only device commands. SDK imports stay lazy so the native backend
 can import this module for REGISTRY without pyzkaccess installed."""
 
+import json
 import re
+import time
 from datetime import datetime
 
 from .base import ReadCommand
-from .spec import WRITABLE_TABLES, DEVICE_PARAM_SPECS, DOOR_PARAM_SPECS
+from .models import detect_model, table_model
+from .spec import WRITABLE_TABLES, DEVICE_PARAM_SPECS, DOOR_PARAM_SPECS, table_schema
 from .util import dt_to_str, SafeJSONEncoder
-import json
 
 
 def _as_int(value, default=0):
@@ -24,15 +26,6 @@ def _as_int(value, default=0):
     except (TypeError, ValueError):
         match = re.search(r'\d+', str(value))
         return int(match.group()) if match else default
-
-
-def _as_name(value, default=""):
-    """Enum-friendly string: prefer the enum name, fall back to str()."""
-    if value is None:
-        return default
-    if hasattr(value, 'name'):
-        return str(value.name)
-    return str(value)
 
 
 def _value(value):
@@ -83,6 +76,7 @@ def _batch_read_params(zk, requests):
     Returns {key: (value, error)}.
     """
     resolved, fallback = {}, []
+    owners = {key: owner for key, owner, _ in requests}
     buffer_size = 4096
     for key, owner, spec in requests:
         buffer_size = max(buffer_size, getattr(owner, "buffer_size", 4096))
@@ -106,6 +100,13 @@ def _batch_read_params(zk, requests):
         try:
             raw_values.update(zk.sdk.get_device_param(parameters=tuple(chunk),
                                                       buffer_size=buffer_size))
+        except ValueError:
+            # The SDK wrapper rejects the whole answer when the controller does
+            # not know one of the parameters, so read this chunk one by one.
+            for key, (query, _, _, spec) in list(resolved.items()):
+                if query in chunk:
+                    fallback.append((key, owners[key], spec))
+                    del resolved[key]
         except Exception as e:
             for key, (query, _, _, _) in resolved.items():
                 if query in chunk:
@@ -145,44 +146,99 @@ def _spec_value(spec, value):
     return _value(value)
 
 
+LINKAGE_EVENT = 6
+DOOR_STATUS_EVENT = 255
+MAX_SYNC_EVENTS = 10000  # the gateway database keeps no more than this
+
+
+def _enum_name(enum_cls, code):
+    """Enum name, or the raw code when pyzkaccess does not know it."""
+    try:
+        return enum_cls(int(code)).name
+    except ValueError:
+        return str(code)
+
+
+def _event(timestamp, pin, card, door, event_type, in_out, verified):
+    """Build one event from raw SDK values. Both event sources go through here,
+    so the same event always gets the same shape and is stored once."""
+    from pyzkaccess.enums import PassageDirection, VerifyMode
+
+    event_type = int(event_type)
+    if event_type == LINKAGE_EVENT:
+        # Linkage records reuse Pin for the rule ID and Verified for the
+        # trigger event (PULL SDK guide, attached table 7, note 4).
+        pin, verify_mode = "", ""
+    else:
+        verify_mode = _enum_name(VerifyMode, verified)
+    return {
+        "timestamp": dt_to_str(timestamp),
+        "door_id": int(door),
+        "card_id": "" if card == "0" else card,
+        "pin": "" if pin == "0" else pin,
+        "event_type": event_type,
+        "entry_exit": _enum_name(PassageDirection, in_out),
+        "verify_mode": verify_mode,
+    }
+
+
 def fetch_transactions(zk, since_str=""):
     """Fetch transactions from the device, optionally filtering by timestamp.
 
-    Returns (events, error). An empty list with a non-empty error means the
-    table read failed — callers surface this instead of silently reporting
-    an idle device.
+    Returns (events, error). Unreadable records are skipped and reported in
+    the error, so one bad record cannot hide the rest of the history.
     """
-    since_dt = None
-    if since_str:
-        try:
-            since_dt = datetime.fromisoformat(since_str)
-        except (ValueError, TypeError):
-            pass
-    events = []
+    since_dt = datetime.fromisoformat(since_str) if since_str else None
+    events, bad_records, last_error = [], 0, ""
     try:
         for tx in zk.table('Transaction'):
-            ts = tx.time
-            if since_dt and isinstance(ts, datetime) and ts <= since_dt:
-                continue
-            events.append({
-                "timestamp": dt_to_str(ts),
-                "door_id": tx.door,
-                "card_id": tx.card,
-                "pin": tx.pin,
-                "event_type": tx.event_type,
-                "entry_exit": _as_name(getattr(tx, "entry_exit", None)),
-                "verify_mode": _as_name(getattr(tx, "verify_mode", None)),
-            })
-        return events, ""
+            try:
+                timestamp = tx.time
+                if since_dt and timestamp <= since_dt:
+                    continue
+                raw = tx.raw_data
+                events.append(_event(timestamp, raw["Pin"], raw["Cardno"], raw["DoorID"],
+                                     raw["EventType"], raw["InOutState"], raw["Verified"]))
+            except (TypeError, ValueError) as e:
+                bad_records += 1
+                last_error = str(e)
     except Exception as e:
         return events, str(e)
+    if bad_records:
+        return events, "skipped %d unreadable record(s), last: %s" % (bad_records, last_error)
+    return events, ""
 
 
-class TestConnection(ReadCommand):
-    name = "test"
+def _parse_rt_lines(lines):
+    """Split GetRTLog lines into (events, door_states, error).
 
-    def execute(self, zk):
-        return {"ip": zk.parameters.ip_address}
+    The library parser raises on linkage events and drops the door status
+    record, so the lines are parsed here (PULL SDK guide, attached table 7).
+    """
+    events, door_states, error = [], {}, ""
+    for line in lines:
+        try:
+            stamp, pin, card, door, event_type, in_out, verified = line.strip().split(",")
+            if int(event_type) == DOOR_STATUS_EVENT:
+                door_states = _door_states(int(pin))
+            else:
+                timestamp = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+                events.append(_event(timestamp, pin, card, door, event_type, in_out, verified))
+        except ValueError as e:
+            error = "unreadable record '%s': %s" % (line, e)
+    return events, door_states, error
+
+
+def _door_states(status):
+    """Decode the door status word: one byte per door, lowest byte is door 1,
+    0 = no sensor, 1 = closed, 2 = open."""
+    names = {1: "closed", 2: "open"}
+    states = {}
+    for index in range(4):
+        code = (status >> (8 * index)) & 0xFF
+        if code in names:
+            states[str(index + 1)] = names[code]
+    return states
 
 
 class PollEvents(ReadCommand):
@@ -199,9 +255,9 @@ class PollEvents(ReadCommand):
 
 class StateDump(ReadCommand):
     name = "state_dump"
-    args = {"since": str}
 
-    def execute(self, zk, since=""):
+    def execute(self, zk):
+        detect_model(zk)
         hw = {
             "ip": zk.parameters.ip_address,
             "serial_number": zk.parameters.serial_number,
@@ -239,12 +295,16 @@ class StateDump(ReadCommand):
             door_info["reader"] = "Reader %s" % rn if rn is not None else "Unknown"
             doors_data.append(door_info)
 
+        users, users_error = [], ""
         try:
             users = [u.dict for u in zk.table('User')]
         except Exception as e:
-            users = [{"error": str(e)}]
+            users_error = str(e)
 
-        events, events_error = fetch_transactions(zk, since)
+        # No "since" filter: the gateway drops known events itself, and a filter
+        # would hide older events that were missed while it was offline.
+        events, events_error = fetch_transactions(zk)
+        events = sorted(events, key=lambda e: e["timestamp"])[-MAX_SYNC_EVENTS:]
 
         # Warm the parameter caches in this same subprocess: batched SDK reads
         # cost a few round-trips here but save a whole Wine start per page view.
@@ -259,6 +319,8 @@ class StateDump(ReadCommand):
             "door_params": door_params,
             "device_params": device_params,
         }
+        if users_error:
+            payload["users_error"] = users_error
         if events_error:
             payload["events_error"] = events_error
         return payload
@@ -271,32 +333,39 @@ class RtEvents(ReadCommand):
     timeout > 0  → keep the (ephemeral) Wine process waiting up to N seconds
                    for events, 1s cadence
     timeout <= 0 → single non-blocking snapshot; the process returns as fast
-                   as one refresh() round-trip takes (minimal Wine residency)
+                   as one round-trip takes (minimal Wine residency)
+
+    `door_states` is the door sensor state reported by the controller; doors
+    without a sensor are absent.
     """
     name = "rt_events"
     args = {"timeout": int}
 
     def execute(self, zk, timeout=3):
-        if timeout and timeout > 0:
-            events = zk.events.poll(timeout=timeout)
-        else:
-            count = zk.events.refresh()
-            log = list(getattr(zk.events, 'data', []))
-            events = log[-count:] if count > 0 else []
-        return {
-            "events": [
-                {
-                    "timestamp": dt_to_str(e.time),
-                    "door_id": _as_int(e.door),
-                    "card_id": "" if e.card in (None, "0") else str(e.card),
-                    "pin": "" if e.pin in (None, "0") else str(e.pin),
-                    "event_type": _as_int(e.event_type, default=-1),
-                    "entry_exit": _as_name(e.entry_exit),
-                    "verify_mode": _as_name(e.verify_mode),
-                }
-                for e in events
-            ]
-        }
+        deadline = time.monotonic() + timeout
+        events, door_states, error = [], {}, ""
+        while True:
+            try:
+                lines = zk.sdk.get_rt_log(zk.buffer_size)
+            except Exception as e:
+                if not events:
+                    raise
+                error = str(e)  # keep events the device already handed over
+                break
+            new_events, states, parse_error = _parse_rt_lines(lines)
+            events.extend(new_events)
+            door_states = states or door_states
+            error = parse_error or error
+            if new_events:
+                continue  # the device returns at most 30 records per call
+            if events or time.monotonic() >= deadline:
+                break
+            time.sleep(1)
+
+        payload = {"events": events, "door_states": door_states}
+        if error:
+            payload["events_error"] = error
+        return payload
 
 
 class SearchDevices(ReadCommand):
@@ -314,11 +383,15 @@ class SearchDevices(ReadCommand):
             devices.append({
                 "ip": str(getattr(dev, "ip", "")),
                 "mac": str(getattr(dev, "mac", "")),
-                "model": _as_name(getattr(dev, "device_model", None) or getattr(dev, "model", "")),
+                "model": dev.model.name,
                 "serial_number": str(getattr(dev, "serial_number", "")),
                 "version": str(getattr(dev, "version", "")),
             })
         return {"devices": devices}
+
+
+def _rule_choices(rules):
+    return [[code, value.doc] for code, value in sorted(rules.items())]
 
 
 class DeviceParams(ReadCommand):
@@ -329,6 +402,7 @@ class DeviceParams(ReadCommand):
     cache_key = "device_params"
 
     def execute(self, zk):
+        detect_model(zk)
         owner = zk.parameters
         results = _batch_read_params(
             zk, [(spec["name"], owner, spec) for spec in DEVICE_PARAM_SPECS])
@@ -339,7 +413,14 @@ class DeviceParams(ReadCommand):
             params[spec["name"]] = value
             if error:
                 errors[spec["name"]] = error
-        payload = {"params": params}
+        model = zk.device_model
+        payload = {
+            "params": params,
+            "choices": {
+                "anti_passback_rule": _rule_choices(model.anti_passback_rules),
+                "interlock": _rule_choices(model.interlock_rules),
+            },
+        }
         if errors:
             payload["param_errors"] = errors
         return payload
@@ -353,6 +434,7 @@ class DoorParams(ReadCommand):
     cache_key = "door_params"
 
     def execute(self, zk):
+        detect_model(zk)
         door_list = list(zk.doors)
 
         # One batched SDK read for every param of every door
@@ -374,6 +456,31 @@ class DoorParams(ReadCommand):
                 del entry["param_errors"]
             doors.append(entry)
         return {"doors": doors}
+
+
+def _row_to_dict(schema, row):
+    """Table row as the types declared in the schema (e.g. door bitmask as int).
+
+    Raw values are used because pyzkaccess 1.1 decodes every door as allowed
+    and cannot decode the linkage output type. Unset fields are left out.
+    """
+    if schema is None:
+        return row.dict
+    raw_names = row.fields_mapping()
+    raw_data = row.raw_data
+    result = {}
+    for field in schema["fields"]:
+        name = field["name"]
+        raw = raw_data[raw_names[name]]
+        if raw == "":
+            continue
+        if field["type"] == "timerange":
+            result[name] = getattr(row, name)
+        elif field["type"] in ("int", "select", "door_mask"):
+            result[name] = int(raw)
+        else:
+            result[name] = raw
+    return result
 
 
 class ReadTable(ReadCommand):
@@ -401,11 +508,8 @@ class ReadTable(ReadCommand):
             zk.query_buffer_size = buffer_size
             try:
                 rows = []
-                for row in zk.table(table):
-                    data = row.dict
-                    if not isinstance(data, dict):
-                        data = dict(data)
-                    rows.append(data)
+                for row in zk.table(table_model(table)):
+                    rows.append(_row_to_dict(table_schema(table), row))
                 # Normalize enums/datetimes/tuples to JSON-friendly values
                 return {"rows": json.loads(json.dumps(rows, cls=SafeJSONEncoder)),
                         "buffer_size": buffer_size}

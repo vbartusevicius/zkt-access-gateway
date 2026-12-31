@@ -33,8 +33,9 @@ jobs:
         with:
           node-version: 20
 
-      - name: Build frontend
+      - name: Test and build frontend
         working-directory: frontend
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm test
           npm run build

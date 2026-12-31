@@ -11,8 +11,8 @@ MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement
   production image: `docker build --target test -t zkt-access-gateway:test . &&
   docker run --rm zkt-access-gateway:test` (CI/publish workflows use this form)
 - Compile check: `uv run python -m compileall -q backend tests`
-- Frontend build: `cd frontend && npm install && npm run build`
-- Docker build/publish: `.github/workflows/docker.yml` (GHCR, linux/amd64 only;
+- Frontend: `cd frontend && npm ci && npm test && npm run build`
+- Docker build/publish: `.github/workflows/docker.yml` (Docker Hub, version = UTC build time `yyyy.mm.dd.hhmm`, linux/amd64 only;
   ARM hosts run it through QEMU — compose pins `platform: linux/amd64`)
 - Run locally (needs a device and Wine): only inside the Docker image —
   `docker compose up --build -d`
@@ -45,23 +45,25 @@ MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement
    routes are fine — FastAPI threadpools them). Regression coverage:
    `tests/test_concurrency.py`. Symptom if broken: DB-only endpoints return
    empty bodies / NetworkError while a device read is in flight.
-   Correspondingly, the UI only auto-refreshes DB-backed views
-   (`AUTO_REFRESH_VIEWS` in `frontend/src/main.js`); device-reading views
-   (Doors/Access/Device) refresh on demand and are `guardLoad`-wrapped so
-   overlapping loads can't queue up on the hardware lock.
-   All device-backed calls from the UI must go through `apiGetDevice`/
-   `apiSendDevice`, which serialize them in `deviceQueue` and drive the
-   `#device-busy` indicator. Browsers allow only ~6 connections per host, so
-   unqueued multi-second device requests head-of-line block even DB calls.
+   Correspondingly, the UI only auto-refreshes DB-backed data (`loadLive` in
+   `frontend/src/store.js`); controller reads (`loadRead`) run once per page and
+   again on "Read again".
+   All device-backed calls from the UI must go through `readDevice`/`sendDevice`
+   in `frontend/src/api.js`, which run them one by one. Browsers allow only ~6
+   connections per host, so unqueued multi-second device requests head-of-line
+   block even DB calls.
    Wide tables (Timezone etc.) need a bigger query buffer than pyzkaccess
    estimates or the SDK fails with errors like -112 — see `ReadTable.WIDE_TABLES`
    and its escalating retry.
 4. **Schemas with free/SPEC data** live in `zk_commands/spec.py` (`TABLE_SCHEMAS`,
    `DOOR_PARAM_SPECS`, `DEVICE_PARAM_SPECS`) — it drives backend validation *and*
    the web UI form generation via `/api/schemas`.
-5. **Cardholder names are gateway-side only** (`user_names` table) — the device
-   User table has no name field. Door access = `UserAuthorize` table (doors is a
-   bitmask, bit0 = Door 1).
+5. **Names are gateway-side only**: people in `user_names`, doors and schedules in
+   `names` (`/api/names`); the device has no place for them. Door access = `UserAuthorize`
+   table (doors is a bitmask, bit0 = Door 1). `create_user` owns it: `access` is the
+   complete list of `{timezone_id, doors}`, `[]` = revoke, absent = leave alone;
+   `doors` + `timezone_id` is the short form for one schedule. The bitmask is
+   converted to pyzkaccess' tuple only in `write.py`.
 6. **Read path is cache-first.** Device reads that back UI pages declare
    `cache_key` (e.g. `ReadTable.cache_key = "table:{table}"`); `_execute_command`
    serves them from the `device_cache` table and only talks to the controller
@@ -70,20 +72,40 @@ MQTT/Home Assistant and a web UI. Full ZKAccess 3.5 desktop-software replacement
    authoritative. `state_dump` also returns the batched door/device params, so
    one full-sync subprocess warms every parameter cache. Cached page loads are
    ~5-20ms vs ~5s for a controller round-trip.
-   In the UI, only the explicit "Reload from Device"/Refresh buttons pass
-   `{refresh: true}`; views show `cacheBadge()` so the data's age is visible.
+   In the UI, only the "Read again" button asks for a refresh; it shows the
+   data's age next to it.
    Never add a periodic job that re-reads config — the only recurring device
    traffic is the event poll.
 7. **Events**: poll uses RTLog (`rt_events` command, `GetRTLog` consumes the
    device read pointer) — full history backfill from the Transaction table in
-   `full_sync`. `ZK_EVENT_SOURCE=table` reverts to polling the table directly.
+   `full_sync`, unfiltered: the unique index drops known events. Both sources build
+   events with `_event()` in `read.py`; keep it that way or events are stored twice.
+   RTLog lines are parsed here because the library drops the door status record
+   and raises on linkage events. `ZK_EVENT_SOURCE=table` reverts to polling the table directly.
    `EVENT_TYPE_MAP` mirrors `pyzkaccess.enums.EVENT_TYPES` — the API/HA/frontend
    share it via `/api/schemas`; do not re-duplicate it on the frontend.
-8. Event descriptions/contact topics in HA come from the DB (`get_latest_event_per_door`),
-   re-published each cycle so HA sensors never go Unknown.
+8. Event descriptions in HA come from the DB (`get_latest_event_per_door`),
+   re-published each cycle so HA sensors never go Unknown. Door contact comes from the
+   controller's door status record, with the last 200/201 event as fallback.
+9. **pyzkaccess is pinned to 1.1** in the Dockerfile (Wine, Python 3.8) and in the dev
+   group; change both together. Its known mistakes are worked around in
+   `zk_commands/models.py` and `_row_to_dict`; get models through `table_model()`.
+   The official SDK guide is inside `resources/pull_sdk.zip` (`Doc-V2.0.1/`).
+10. **Python under Wine ignores `TZ`** and reports UTC. Pass times in from the gateway
+    side (see `SyncTime.validate`).
+11. **Login** (`backend/auth.py`) is on when `WEB_USER` and `WEB_PASSWORD` are set. The
+    `guard_api` middleware covers every `/api/` path; UI calls go through `apiFetch`.
+12. MQTT callbacks run on the network thread: queue work on the scheduler, never call the
+    bridge there. Create the MQTT client once; it reconnects by itself.
+13. **Frontend** (`frontend/src`, no framework): `store.js` holds data and unsaved edits
+    ("drafts", keyed like `user/5/access.1`), `model.js` is pure logic with tests, `views/`
+    has one file per page. Inputs carry `data-key` (the draft they edit), buttons
+    `data-act` (the action they run); `main.js` handles both. Build HTML only with the
+    `html` tag from `html.js`, it escapes values. Colours are `light-dark()` variables in
+    `style.css`; check both themes. In the UI say "schedule", never "time zone".
 
 ## Env vars
 
 `ZKT_CONNSTR`, `MQTT_BROKER/PORT/USER/PASSWORD`, `DB_PATH`, `ZK_SYNC_INTERVAL`,
 `ZK_FULL_SYNC_INTERVAL`, `ZK_RT_POLL_TIMEOUT`, `ZK_EVENT_SOURCE` (rt|table),
-`ZK_BRIDGE_TIMEOUT`, `ZK_DEBUG`, `TZ`.
+`ZK_BRIDGE_TIMEOUT`, `WEB_USER`, `WEB_PASSWORD`, `TZ`.
