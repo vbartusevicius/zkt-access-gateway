@@ -12,7 +12,8 @@ on:
 
 jobs:
   build-and-push:
-    runs-on: ubuntu-latest
+    # Newer runners ship Docker 29.4.2, which blocks the 32-bit socket call Wine needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
