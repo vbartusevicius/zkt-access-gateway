@@ -243,9 +243,8 @@ class MQTTManager:
                 "device_class": "door",
             }, door_info, avail)
 
-            # Door Lock button
             self._publish_discovery("button", f"relay_{did}", {
-                "name": "Door Lock",
+                "name": "Unlock",
                 "command_topic": f"zkt/{self.device_id}/relay_{did}/set",
                 "payload_press": "TRIGGER",
                 "icon": "mdi:door-open",

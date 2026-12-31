@@ -75,6 +75,12 @@ class TestDiscovery:
         assert "homeassistant/button/zkt_test/aux_1/config" in topics
         assert "homeassistant/button/zkt_test/cancel_alarm/config" in topics
 
+        unlock = next(json.loads(p[1]) for p in mgr.client.published
+                      if p[0] == "homeassistant/button/zkt_test/relay_1/config")
+        assert unlock["name"] == "Unlock"
+        # Existing Home Assistant entities and automations hang on this id
+        assert unlock["unique_id"] == "zkt_test_relay_1"
+
         # inactive doors get no entities
         assert "door_2_last_user" not in " ".join(topics)
 
