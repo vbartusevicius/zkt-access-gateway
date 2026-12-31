@@ -3,14 +3,18 @@ import re
 import time
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Body, Request
+from datetime import date, datetime, timedelta
+from typing import Literal
+from fastapi import FastAPI, Body, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from backend import auth
 from backend.database import init_db, save_events, save_users, save_hardware, save_user_name, \
-    get_events_filtered, get_latest_event_timestamp, get_latest_event_per_door, \
+    save_user, remove_user, get_names, save_name, \
+    get_events_filtered, count_events_per_day, get_latest_event_timestamp, get_latest_event_per_door, get_door_contacts, \
     get_users, get_hardware, cache_get, cache_set, cache_invalidate
 from backend.bridge_manager import run_zk_command
 from backend.mqtt_manager import mqtt, EVENT_TYPE_MAP
@@ -26,13 +30,19 @@ app_state = {
     "zk_ip": "",
     "zk_sn": "",
     "users_count": 0,
+    "door_states": {},  # sensor states last reported by the controller
 }
+WRITE_SYNC_DELAY_SECONDS = 3
 
 def _ingest_events(events):
     """Save events from pyzkaccess into the local database (single source of truth)."""
     if not events:
         return
     save_events(events)
+
+def _door_contacts():
+    """Door sensor states: the controller's own report wins over old events."""
+    return {**get_door_contacts(), **app_state["door_states"]}
 
 def _publish_door_states():
     """Read the latest event per door from the database and publish to MQTT.
@@ -47,6 +57,13 @@ def _publish_door_states():
             event["event_type"],
             user_name=event.get("user_name") or ""
         )
+    for door_id, state in _door_contacts().items():
+        mqtt.publish_contact(door_id, state)
+
+def _log_read_errors(res):
+    for key in ("users_error", "events_error"):
+        if res.get(key):
+            logger.warning("Device read was incomplete, %s: %s", key, res[key])
 
 def poll_job():
     """Event job — pulls new events via the SDK RTLog (fast snapshot; full
@@ -59,13 +76,13 @@ def poll_job():
 
     if os.environ.get("ZK_EVENT_SOURCE", "rt") == "table":
         res = run_zk_command(connstr, "poll_events", since=get_latest_event_timestamp())
-        if res and res.get("events_error"):
-            logger.warning(f"Device poll reported a transactions read error: {res['events_error']}")
     else:
         rt_timeout = int(os.environ.get("ZK_RT_POLL_TIMEOUT", 3))
         res = run_zk_command(connstr, "rt_events", timeout=rt_timeout)
     if res and res.get("success"):
         app_state["zk_connected"] = True
+        app_state["door_states"] = {int(door): state for door, state in res.get("door_states", {}).items()}
+        _log_read_errors(res)
         _ingest_events(res.get("events", []))
         _publish_door_states()
         mqtt.publish_status(True, app_state["zk_ip"], app_state["zk_sn"])
@@ -75,15 +92,15 @@ def poll_job():
 
 def _ensure_mqtt(serial=""):
     """Connect MQTT once after device info is known."""
-    if mqtt.connected:
-        return
+    if mqtt.client:
+        return  # already set up; the client reconnects by itself
     broker = os.environ.get("MQTT_BROKER")
     if not broker:
         return
     port = int(os.environ.get("MQTT_PORT", 1883))
     user = os.environ.get("MQTT_USER")
     password = os.environ.get("MQTT_PASSWORD")
-    mqtt.connect(broker, port, user, password, serial=serial, on_command_callback=handle_mqtt_command)
+    mqtt.connect(broker, port, user, password, serial=serial, on_command_callback=_queue_mqtt_command)
     for _ in range(50):
         if mqtt.connected:
             break
@@ -97,16 +114,16 @@ def full_sync_job():
     if not connstr:
         return
 
-    since = get_latest_event_timestamp()
-    res = run_zk_command(connstr, "state_dump", since=since)
+    res = run_zk_command(connstr, "state_dump")
     if res and res.get("success"):
         app_state["zk_connected"] = True
         hw = res.get("hardware", {})
         app_state["zk_ip"] = hw.get("ip", "")
         app_state["zk_sn"] = hw.get("serial_number", "")
-        app_state["users_count"] = len(res.get("users", []))
-
-        save_users(res.get("users", []))
+        _log_read_errors(res)
+        if not res.get("users_error"):
+            app_state["users_count"] = len(res.get("users", []))
+            save_users(res.get("users", []))
         save_hardware(hw, res.get("doors", []))
 
         for key in ("door_params", "device_params"):
@@ -123,6 +140,15 @@ def full_sync_job():
         mqtt.publish_status(False)
 
 scheduler = BackgroundScheduler()
+
+def _schedule_write_sync():
+    """Full sync shortly after the last write; a burst of writes shares one."""
+    scheduler.add_job(
+        full_sync_job, "date", id="write_sync", replace_existing=True,
+        run_date=datetime.now() + timedelta(seconds=WRITE_SYNC_DELAY_SECONDS),
+        max_instances=2,  # a write during a running sync still gets its own
+        misfire_grace_time=None,
+    )
 
 def _cache_key_for(cmd_cls, kwargs):
     if not cmd_cls.cache_key:
@@ -148,7 +174,11 @@ def _execute_command(cmd_cls, kwargs, refresh=False):
     if cmd_cls.needs_connection and not connstr:
         return {"success": False, "detail": "Missing connection string"}
 
-    res = run_zk_command(connstr, cmd_cls.name, **cmd_cls.validate(kwargs))
+    try:
+        args = cmd_cls.validate(kwargs)
+    except ValueError as e:
+        return {"success": False, "detail": str(e)}
+    res = run_zk_command(connstr, cmd_cls.name, **args)
     if res and res.get("success"):
         if cache_key:
             cache_set(cache_key, {k: v for k, v in res.items() if k != "success"})
@@ -159,7 +189,7 @@ def _execute_command(cmd_cls, kwargs, refresh=False):
                 logger.warning("Could not resolve cache invalidation '%s' for %s",
                                template, cmd_cls.name)
         if cmd_cls.refresh_after:
-            scheduler.add_job(full_sync_job)
+            _schedule_write_sync()
         return {**res, "cached": False}
     return {"success": False, "detail": (res or {}).get("error", "Unknown error")}
 
@@ -174,7 +204,11 @@ MQTT_COMMANDS = [
     if cmd_cls.mqtt_topic
 ]
 
-def handle_mqtt_command(topic: str, payload: str):
+def _queue_mqtt_command(topic: str):
+    """Runs on the MQTT network thread, which must not wait for the controller."""
+    scheduler.add_job(handle_mqtt_command, args=[topic], misfire_grace_time=None)
+
+def handle_mqtt_command(topic: str):
     logger.info(f"Received MQTT command via {topic}")
     prefix = f"zkt/{mqtt.device_id}/"
     if not topic.startswith(prefix) or not topic.endswith("/set"):
@@ -195,9 +229,12 @@ def handle_mqtt_command(topic: str, payload: str):
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting ZKAccess Gateway...")
+    auth.check_config()
+    if not auth.is_enabled():
+        logger.warning("Login is OFF: anyone on the network can open doors. "
+                       "Set WEB_USER and WEB_PASSWORD to require a login.")
     init_db()
 
-    from datetime import datetime
     poll_interval = int(os.environ.get("ZK_SYNC_INTERVAL", 60))
     full_sync_interval = int(os.environ.get("ZK_FULL_SYNC_INTERVAL", 600))
     scheduler.add_job(full_sync_job, 'interval', seconds=full_sync_interval, next_run_time=datetime.now(),
@@ -214,6 +251,48 @@ async def lifespan(app: FastAPI):
         mqtt.client.loop_stop()
 
 app = FastAPI(lifespan=lifespan)
+
+PUBLIC_API_PATHS = {"/api/login", "/api/session"}
+
+@app.middleware("http")
+async def guard_api(request: Request, call_next):
+    path = request.url.path
+    if not path.startswith("/api/"):
+        return await call_next(request)
+    # Browsers add Origin to every cross-site write, and a page on another site
+    # cannot add a custom header without a CORS permission we never give.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and "origin" in request.headers \
+            and "x-requested-with" not in request.headers:
+        return JSONResponse({"detail": "Cross-site request blocked"}, status_code=403)
+    if auth.is_enabled() and path not in PUBLIC_API_PATHS \
+            and not auth.is_valid_session(request.cookies.get(auth.SESSION_COOKIE)):
+        return JSONResponse({"detail": "Login required"}, status_code=401)
+    return await call_next(request)
+
+@app.get("/api/session")
+def get_session(request: Request):
+    return {
+        "auth_enabled": auth.is_enabled(),
+        "logged_in": auth.is_valid_session(request.cookies.get(auth.SESSION_COOKIE)),
+    }
+
+@app.post("/api/login")
+async def login(request: Request, response: Response,
+                username: str = Body(...), password: str = Body(...)):
+    if not auth.is_enabled():
+        return {"success": True}
+    token = await auth.login(username, password)
+    if token is None:
+        return JSONResponse({"success": False, "detail": "Wrong username or password"}, status_code=401)
+    response.set_cookie(auth.SESSION_COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True,
+                        samesite="strict", secure=request.url.scheme == "https")
+    return {"success": True}
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    auth.logout(request.cookies.get(auth.SESSION_COOKIE))
+    response.delete_cookie(auth.SESSION_COOKIE)
+    return {"success": True}
 
 # --- Generated command routes declared by WriteCommands in zk_commands ---
 def _make_command_handler(cmd_cls):
@@ -248,19 +327,24 @@ def get_status():
         "ip": app_state["zk_ip"],
         "serial_number": app_state["zk_sn"],
         "users_count": app_state["users_count"],
-        "mqtt_connected": mqtt.connected
+        "mqtt_connected": mqtt.connected,
+        "door_contacts": _door_contacts(),
     }
 
 @app.get("/api/events")
-def get_events(limit: int = 100, door_id: int = None, event_type: int = None,
+def get_events(limit: int = 100, door_id: int = None, event_type: list[int] = Query(None),
                q: str = None, dt_from: str = None, dt_to: str = None):
     events = get_events_filtered({
-        "limit": limit, "door_id": door_id, "event_type": event_type,
+        "limit": limit, "door_id": door_id, "event_types": event_type,
         "q": q, "dt_from": dt_from, "dt_to": dt_to,
     })
     for ev in events:
         ev["description"] = EVENT_TYPE_MAP.get(ev.get("event_type"), f"Unknown ({ev.get('event_type')})")
     return {"events": events}
+
+@app.get("/api/events/daily")
+def get_daily_events(first_day: date):
+    return {"counts": count_events_per_day(first_day.isoformat())}
 
 @app.get("/api/schemas")
 def get_schemas():
@@ -281,39 +365,34 @@ def create_or_update_user(payload: dict = Body(...)):
     """Explicit route (supersedes registry generation for create_user) so the
     gateway-local cardholder name is persisted alongside the device write."""
     result = _execute_command(REGISTRY["create_user"], payload)
-    if result.get("success") and "name" in payload:
-        save_user_name(payload.get("pin", ""), payload.get("name") or "")
+    if result.get("success"):
+        save_user(REGISTRY["create_user"].validate(payload))
+        if "name" in payload:
+            save_user_name(payload.get("pin", ""), payload.get("name") or "")
     return result
+
+@app.delete("/api/users/{pin}")
+def delete_user(pin: str):
+    """Explicit route: also removes the gateway-local cardholder name."""
+    result = _execute_command(REGISTRY["delete_user"], {"pin": pin})
+    if result.get("success"):
+        remove_user(pin)
+    return result
+
+@app.get("/api/names")
+def get_names_api():
+    """Door and schedule names, kept on the gateway only."""
+    return get_names()
+
+@app.post("/api/names")
+def set_name(kind: Literal["door", "schedule"] = Body(...), id: int = Body(...),
+             name: str = Body(..., max_length=60)):
+    save_name(kind, id, name)
+    return {"success": True}
 
 @app.get("/api/hardware")
 def get_hardware_api():
     return get_hardware()
-
-@app.get("/api/settings")
-def get_all_settings():
-    pw = os.environ.get("MQTT_PASSWORD", "")
-    return {
-        "zkt_connstr": os.environ.get("ZKT_CONNSTR", ""),
-        "mqtt_broker": os.environ.get("MQTT_BROKER", ""),
-        "mqtt_port": os.environ.get("MQTT_PORT", "1883"),
-        "mqtt_user": os.environ.get("MQTT_USER", ""),
-        "mqtt_password": "*" * len(pw) if pw else ""
-    }
-
-@app.post("/api/settings")
-def update_settings(payload: dict = Body(...)):
-    return {"success": False, "error": "Settings are now statically managed via environment variables (docker-compose.yml)"}
-
-@app.post("/api/test_connection")
-def test_connection(payload: dict = Body(...)):
-    connstr = payload.get("zkt_connstr")
-    if not connstr:
-        return {"success": False, "detail": "Missing connection string"}
-
-    res = run_zk_command(connstr, "test")
-    if res and res.get("success"):
-        return {"success": True, "ip": res.get("ip")}
-    return {"success": False, "detail": res.get("error", "Unknown error")}
 
 # Serve frontend if exists
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")

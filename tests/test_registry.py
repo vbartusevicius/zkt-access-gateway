@@ -38,7 +38,7 @@ def test_mqtt_topics_are_write_commands():
 
 
 def test_known_command_surface():
-    expected = {"state_dump", "poll_events", "rt_events", "test", "create_user",
+    expected = {"state_dump", "poll_events", "rt_events", "create_user",
                 "delete_user", "trigger_relay", "trigger_aux", "restart", "sync_time",
                 "cancel_alarm", "set_device_param", "set_door_param", "search_devices",
                 "device_params", "door_params", "read_table", "upsert_table_row",
@@ -61,6 +61,9 @@ def test_param_specs_present():
     assert len(DEVICE_PARAM_SPECS) >= 18
     assert all("type" in s and "name" in s and "label" in s
                for s in DOOR_PARAM_SPECS + DEVICE_PARAM_SPECS)
+    # The web UI only shows these sections; a setting in another one would vanish
+    assert {s["section"] for s in DOOR_PARAM_SPECS} == {"everyday", "hours", "special"}
+    assert {s["section"] for s in DEVICE_PARAM_SPECS} == {"status", "network", "rules", "clock", "advanced"}
 
 
 class TestValidate:

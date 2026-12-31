@@ -46,6 +46,15 @@ def init_db():
                 name TEXT
             )
         ''')
+        # Door and schedule names: the controller only knows numbers
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS names (
+                kind TEXT,
+                id INTEGER,
+                name TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            )
+        ''')
         # Cached device reads (params, access tables). The API serves these
         # without touching the controller until a write invalidates them or
         # the user explicitly refreshes.
@@ -62,6 +71,13 @@ def init_db():
             if column not in cols:
                 cursor.execute(f"ALTER TABLE events ADD COLUMN {column} {ddl}")
 
+        # Older versions stored "no card"/"no PIN" as "0" in some rows
+        for column in ("card_id", "pin"):
+            cursor.execute(f"UPDATE OR REPLACE events SET {column} = '' WHERE {column} = '0'")
+
+        # The cached shape may differ between releases; re-read after a restart
+        cursor.execute("DELETE FROM device_cache")
+
         # Remove duplicates before enforcing uniqueness (keeps earliest row)
         cursor.execute('''
             DELETE FROM events WHERE id NOT IN (
@@ -74,6 +90,9 @@ def init_db():
             CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dedup
             ON events (timestamp, door_id, event_type, card_id, pin)
         ''')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_events_pin ON events (pin, timestamp)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_events_card ON events (card_id, timestamp)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_users_card ON users (card)')
         conn.commit()
 
 @contextmanager
@@ -89,6 +108,7 @@ def get_db():
 
 
 MAX_EVENTS = 10000
+NAMED_KINDS = ("door", "schedule")
 
 def save_events(events_list):
     """Insert events atomically; the UNIQUE index on idx_events_dedup handles dedup."""
@@ -110,26 +130,38 @@ def save_events(events_list):
         ''', (MAX_EVENTS,))
         conn.commit()
 
+def _write_user(conn, u):
+    conn.execute('''
+        INSERT OR REPLACE INTO users (pin, card, password, group_id, start_time, end_time, super_authorize)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        u.get('pin', ''),
+        u.get('card', ''),
+        u.get('password', ''),
+        str(u.get('group', '')),
+        u.get('start_time', ''),
+        u.get('end_time', ''),
+        u.get('super_authorize', False)
+    ))
+
 def save_users(users_list):
     with get_db() as conn:
-        cursor = conn.cursor()
         # Full sync: clear users if they've been deleted on device
-        cursor.execute('DELETE FROM users')
+        conn.execute('DELETE FROM users')
         for u in users_list:
-            if "error" in u:
-                continue
-            cursor.execute('''
-                INSERT INTO users (pin, card, password, group_id, start_time, end_time, super_authorize)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                u.get('pin', ''),
-                u.get('card', ''),
-                u.get('password', ''),
-                str(u.get('group', '')),
-                u.get('start_time', ''),
-                u.get('end_time', ''),
-                u.get('super_authorize', False)
-            ))
+            _write_user(conn, u)
+        conn.commit()
+
+def save_user(user):
+    """Show a saved user right away instead of after the next full sync."""
+    with get_db() as conn:
+        _write_user(conn, user)
+        conn.commit()
+
+def remove_user(pin):
+    with get_db() as conn:
+        conn.execute('DELETE FROM users WHERE pin = ?', (str(pin),))
+        conn.execute('DELETE FROM user_names WHERE pin = ?', (str(pin),))
         conn.commit()
 
 def save_hardware(hw_dict, doors_list):
@@ -179,11 +211,32 @@ def save_user_name(pin, name):
             cursor.execute("DELETE FROM user_names WHERE pin = ?", (str(pin),))
         conn.commit()
 
+def get_names():
+    """{"door": {id: name}, "schedule": {id: name}}"""
+    names = {kind: {} for kind in NAMED_KINDS}
+    with get_db() as conn:
+        for row in conn.execute("SELECT kind, id, name FROM names"):
+            names[row["kind"]][row["id"]] = row["name"]
+    return names
+
+def save_name(kind, item_id, name):
+    """Store a gateway-side name; an empty name removes it."""
+    if kind not in NAMED_KINDS:
+        raise ValueError(f"Unknown kind '{kind}'")
+    with get_db() as conn:
+        if name.strip():
+            conn.execute("REPLACE INTO names (kind, id, name) VALUES (?, ?, ?)", (kind, item_id, name.strip()))
+        else:
+            conn.execute("DELETE FROM names WHERE kind = ? AND id = ?", (kind, item_id))
+        conn.commit()
+
 def get_events_name_join():
-    """Shared JOIN fragment resolving event -> cardholder name by pin or card."""
+    """Shared JOIN fragment resolving event -> cardholder name by pin, or by
+    card when the event has no pin. Never yields more than one user."""
     return """
-        LEFT JOIN users u ON (e.pin != '' AND e.pin = u.pin)
-                          OR (e.card_id != '' AND e.card_id = u.card)
+        LEFT JOIN users u ON u.pin = CASE WHEN e.pin != '' THEN e.pin ELSE (
+            SELECT pin FROM users WHERE card = e.card_id AND card != '' LIMIT 1
+        ) END
         LEFT JOIN user_names un ON un.pin = u.pin
     """
 
@@ -194,19 +247,16 @@ def get_latest_event_timestamp():
         row = cursor.fetchone()
         return row["ts"] if row and row["ts"] else ""
 
-def get_latest_events(limit=50):
-    return get_events_filtered({"limit": limit})
-
 def get_events_filtered(filters):
-    """Filterable event query. Supported filters: limit, door_id, event_type,
+    """Filterable event query. Supported filters: limit, door_id, event_types (list),
     q (card/pin substring), dt_from, dt_to (inclusive ISO bounds)."""
     where, params = ["1=1"], []
     if filters.get("door_id"):
         where.append("e.door_id = ?")
         params.append(int(filters["door_id"]))
-    if filters.get("event_type") not in (None, ""):
-        where.append("e.event_type = ?")
-        params.append(int(filters["event_type"]))
+    if filters.get("event_types"):
+        where.append(f"e.event_type IN ({','.join('?' * len(filters['event_types']))})")
+        params.extend(filters["event_types"])
     if filters.get("q"):
         where.append("(e.card_id LIKE ? OR e.pin LIKE ? OR un.name LIKE ?)")
         q = f"%{filters['q']}%"
@@ -229,15 +279,27 @@ def get_events_filtered(filters):
         )
         return [dict(row) for row in cursor.fetchall()]
 
+def count_events_per_day(first_day):
+    """[{day, event_type, count}] from first_day (YYYY-MM-DD) on."""
+    with get_db() as conn:
+        rows = conn.execute("""
+            SELECT substr(timestamp, 1, 10) AS day, event_type, COUNT(*) AS count
+            FROM events WHERE timestamp >= ? GROUP BY day, event_type ORDER BY day, event_type
+        """, (first_day,)).fetchall()
+    return [dict(row) for row in rows]
+
 def get_users():
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute('''
-            SELECT u.*, MAX(e.timestamp) as last_used,
+            SELECT u.*,
+                   NULLIF(MAX(
+                       COALESCE((SELECT MAX(timestamp) FROM events WHERE pin = u.pin), ''),
+                       COALESCE((SELECT MAX(timestamp) FROM events
+                                 WHERE card_id = u.card AND u.card != ''), '')
+                   ), '') AS last_used,
                    COALESCE((SELECT name FROM user_names WHERE pin = u.pin), '') AS name
             FROM users u
-            LEFT JOIN events e ON (u.pin = e.pin OR (u.card != '' AND u.card = e.card_id))
-            GROUP BY u.pin
         ''')
         return [dict(row) for row in cursor.fetchall()]
 
@@ -257,7 +319,21 @@ def get_latest_event_per_door():
             FROM events e
             {get_events_name_join()}
             WHERE e.id IN (
-                SELECT MAX(id) FROM events GROUP BY door_id
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY door_id ORDER BY timestamp DESC, id DESC
+                    ) AS position FROM events
+                ) WHERE position = 1
             )
         ''')
         return [dict(row) for row in cursor.fetchall()]
+
+def get_door_contacts():
+    """Last known sensor state per door ({door_id: "open"|"closed"}) from
+    the door opened (200) / door closed (201) events."""
+    with get_db() as conn:
+        rows = conn.execute('''
+            SELECT door_id, event_type FROM events
+            WHERE event_type IN (200, 201) ORDER BY timestamp, id
+        ''').fetchall()
+    return {row["door_id"]: "open" if row["event_type"] == 200 else "closed" for row in rows}

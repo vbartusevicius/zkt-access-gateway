@@ -78,14 +78,14 @@ class MQTTManager:
         self._availability_topic = f"zkt/{self.device_id}/availability"
 
     def connect(self, broker, port, user, password, serial="", on_command_callback=None):
-        if not broker:
-            return False
-
+        """Start connecting in the background. Call once: the client keeps
+        retrying and reconnecting by itself."""
         if serial:
             self.device_id = f"zkt_{_sanitize_id(serial)}"
             self._availability_topic = f"zkt/{self.device_id}/availability"
 
         self.on_command_callback = on_command_callback
+        self.subscribe(f"zkt/{self.device_id}/+/set")
         self.client = mqtt_client.Client(
             mqtt_client.CallbackAPIVersion.VERSION2,
             f"{self.device_id}_client"
@@ -99,14 +99,8 @@ class MQTTManager:
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
 
-        try:
-            self.client.connect(broker, port)
-            self.client.loop_start()
-            return True
-        except Exception as e:
-            logger.error(f"Failed to connect to MQTT broker: {e}")
-            self.connected = False
-            return False
+        self.client.connect_async(broker, port)
+        self.client.loop_start()
 
     def subscribe(self, topic):
         """Register a subscription; replayed automatically on every (re)connect."""
@@ -130,10 +124,12 @@ class MQTTManager:
         self.connected = False
 
     def _on_message(self, client, userdata, msg):
-        topic = msg.topic
-        payload = msg.payload.decode('utf-8')
+        if msg.retain:
+            # A retained command would open the door again on every reconnect
+            logger.warning(f"Ignoring retained command on {msg.topic}")
+            return
         if self.on_command_callback:
-            self.on_command_callback(topic, payload)
+            self.on_command_callback(msg.topic)
 
     def _availability_config(self):
         return {
@@ -159,8 +155,6 @@ class MQTTManager:
             "model": model,
             "serial_number": serial
         }
-
-        self.subscribe(f"zkt/{self.device_id}/+/set")
 
         # Connection Status
         self._publish_discovery("binary_sensor", "status", {
@@ -249,9 +243,8 @@ class MQTTManager:
                 "device_class": "door",
             }, door_info, avail)
 
-            # Door Lock button
             self._publish_discovery("button", f"relay_{did}", {
-                "name": "Door Lock",
+                "name": "Unlock",
                 "command_topic": f"zkt/{self.device_id}/relay_{did}/set",
                 "payload_press": "TRIGGER",
                 "icon": "mdi:door-open",
@@ -332,11 +325,9 @@ class MQTTManager:
         }
         self.publish(f"zkt/{self.device_id}/door_{door_id}/event", payload)
 
-        # Update door contact state based on event
-        if event_type in (200, 202):
-            self.publish(f"zkt/{self.device_id}/door_{door_id}/contact", "open", retain=True)
-        elif event_type == 201:
-            self.publish(f"zkt/{self.device_id}/door_{door_id}/contact", "closed", retain=True)
+    def publish_contact(self, door_id, state):
+        """state: "open" or "closed"."""
+        self.publish(f"zkt/{self.device_id}/door_{door_id}/contact", state, retain=True)
 
 
 mqtt = MQTTManager()

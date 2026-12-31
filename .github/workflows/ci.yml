@@ -9,7 +9,8 @@ jobs:
   backend-tests:
     # Tests run inside the production image's test stage, so the environment
     # (Python version, dependency resolution) matches what ships.
-    runs-on: ubuntu-latest
+    # Newer runners ship Docker 29.4.2, which blocks the 32-bit socket call Wine needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -33,8 +34,9 @@ jobs:
         with:
           node-version: 20
 
-      - name: Build frontend
+      - name: Test and build frontend
         working-directory: frontend
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
+          npm test
           npm run build

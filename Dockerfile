@@ -2,8 +2,7 @@
 FROM node:18 AS frontend-builder
 WORKDIR /build
 COPY frontend/package*.json ./
-# Don't fail if package.json doesn't exist yet, we will create it shortly
-RUN npm install
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -22,7 +21,8 @@ WORKDIR /app
 
 # The pyzkaccess package requires the PULL SDK dlls to be installed in the Wine windows/system32 directory.
 # This requires installing pyzkaccess in the WINE python environment.
-RUN wine python -m pip install --no-cache-dir pyzkaccess
+# 1.1 is the last release for Python 3.8; keep it equal to the dev group in pyproject.toml.
+RUN wine python -m pip install --no-cache-dir pyzkaccess==1.1
 
 # We extract the pull sdk and place the pl*.dll files into wine system32
 COPY resources/pull_sdk.zip .
@@ -32,7 +32,7 @@ RUN unzip -q pull_sdk.zip -d /sdk_temp \
 
 # Setup the native Linux backend
 COPY pyproject.toml uv.lock ./
-RUN uv sync --no-dev
+RUN uv sync --locked --no-dev
 
 # Copy backend source
 COPY backend/ ./backend/
@@ -42,7 +42,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 # Stage 3: Test runner — same venv as production plus the dev group.
 # Usage: docker build --target test -t zkt-access-gateway:test . && docker run --rm zkt-access-gateway:test
 FROM backend-base AS test
-RUN uv sync  # full sync including the dev group (pytest, httpx, pyzkaccess)
+RUN uv sync --locked  # full sync including the dev group (pytest, httpx, pyzkaccess)
 COPY tests/ ./tests/
 CMD ["pytest"]
 

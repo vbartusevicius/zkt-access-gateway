@@ -3,7 +3,6 @@ name: Docker
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
   workflow_dispatch:
 
 # Publishes to Docker Hub. Requires two repository secrets:
@@ -13,7 +12,8 @@ on:
 
 jobs:
   build-and-push:
-    runs-on: ubuntu-latest
+    # Newer runners ship Docker 29.4.2, which blocks the 32-bit socket call Wine needs.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -38,8 +38,7 @@ jobs:
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/zkt-access-gateway
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value={{date 'YYYY.MM.DD.HHmm'}}
             type=sha,format=short
             type=raw,value=latest,enable=${{ github.ref_name == 'main' }}
 
